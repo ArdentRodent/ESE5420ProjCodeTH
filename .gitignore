@@ -1,14 +1,23 @@
 # Ignore everything at the top level...
 /*
 
-# ...except the driver notebook, src/, results/, the environment file, and this file
+# ...except the code: the notebook, src/, the environment file and this file
 !/.gitignore
 !/environment.yml
 !/statsFinalProj.ipynb
 !/src/
-!/results/
 
-# Junk inside src/
+# Never tracked, wherever they sit: assistant instructions and settings, data, papers and course material,
+# and results/ (caches and figures, all rebuilt by the notebook in about 25 min)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+data_eeg/
+docs/
+results/
+
+# Junk
 __pycache__/
 *.pyc
 .DS_Store

@@ -56,6 +56,10 @@ def qc(data_dir="data_eeg", subjects=range(1, 110), runs=RUNS,
     bad = df.groupby("subject")["reason"].apply(lambda x: (x != "").any())
     return df, sorted(bad[~bad].index), df[df.reason != ""]
 
+def ch_names(s=1, r=4, data_dir="data_eeg"):
+    """Channel names from one file's header (the order is the same in every kept subject's runs 4 and 8)."""
+    return mne.io.read_raw_edf(f"{data_dir}/S{s:03d}/S{s:03d}R{r:02d}.edf", preload=False).ch_names
+
 def load_run(s, r, data_dir="data_eeg", n_times=19680):
     """(T, 64) array: causal 1-40 Hz band-pass, trimmed to n_times samples."""
     raw = mne.io.read_raw_edf(f"{data_dir}/S{s:03d}/S{s:03d}R{r:02d}.edf", preload=True)
