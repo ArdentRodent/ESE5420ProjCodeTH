@@ -156,3 +156,33 @@ def frozen_tables(df, fs, subj):
                                  tied=not p["differ"]))
         matched += [dict(h=h, r=r, **paired(curves["SSM"][r], curves["PCA+VAR"][r])) for r in curves["SSM"]]
     return tuple(pd.DataFrame(x) for x in (scores, diffs, ties, matched))
+
+
+# ---------- added 2026-11-29 after the draft feedback ----------
+
+def validate_orders(s, orders, depths, lams, data_dir="data_eeg"):
+    """Run-8 scores of the state-space model and its direct readout at orders beyond the frozen grid (descriptive: these
+    orders are fitted on run 4 and scored on run 8 only, never on run 12). Same fits as validate_subject, because CVA
+    orders are nested: the order-n states are the first n canonical directions of one SVD."""
+    Z = eu.load_subject(s, data_dir=data_dir)
+    rows = []
+    for lam in lams:
+        for depth in depths:
+            models, _ = ssid.fit_ssid(Z[4], depth, [r for r in orders if r <= Z[4].shape[1] * depth], lam=lam)
+            for r, m in models.items():
+                model, clip_A, clip_F = ssid.stabilize(m)
+                rows += [dict(subject=s, h=h, method="SSM", r=r, s=depth, lam=lam, r2=v, clip_A=clip_A, clip_F=clip_F)
+                         for h, v in ssid.score_ssm(Z[8], model).items()]
+                D = ssid.fit_direct(Z[4], model)
+                rows += [dict(subject=s, h=h, method="SSM direct", r=r, s=depth, lam=lam, r2=v)
+                         for h, v in ssid.score_direct(Z[8], model, D).items()]
+    return rows
+
+
+def ar_subject(s, p, grids, run=12, data_dir="data_eeg"):
+    """Per-channel AR at one window p (matched-memory comparison), fitted on run 4 and scored on `run` at every horizon.
+    Fitted through fit_ar_grid on the full p grid, as everywhere else, so run=8 reproduces the validation rows."""
+    Z = eu.load_subject(s, runs=(4, run), data_dir=data_dir)
+    coefs = fc.fit_ar_grid(Z[4], grids["p_ar"])
+    return [dict(subject=s, h=h, method="AR", p=p, r2=fc.evaluate(fc.ar_predictor(coefs[h, p]), Z[run], h))
+            for h in fc.HORIZONS]
