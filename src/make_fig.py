@@ -30,10 +30,11 @@ plt.rcParams.update({"font.family": "serif", "font.serif": ["Times New Roman", "
                      "grid.color": "#d9d9d9", "grid.linewidth": 0.4, "pdf.fonttype": 42})
 CURVE = dict(lw=1.2, marker="o", ms=3.2, mec="white", mew=0.5, clip_on=False)
 
-def save(fig, out):
+def save(fig, out, png=True):
     os.makedirs("docs", exist_ok=True)
     fig.savefig(out + ".pdf")
-    fig.savefig(out + ".png", dpi=300, facecolor="white")
+    if png:                                         # the PNG is a preview; the paper's folder takes only the PDF
+        fig.savefig(out + ".png", dpi=300, facecolor="white")
 
 def key_figure(test, drop=(), settings="main", out=None):
     """drop: subjects left out (bootstrap over the rest); settings: "main" or "without_S021" in frozen_settings.json."""
@@ -90,7 +91,7 @@ def key_figure(test, drop=(), settings="main", out=None):
     order = ["Persistence", "AR, $p = 512$"] + ["AR, $p = 16$"] * test + ["PCA+VAR", "State space"] + ["Direct readout"] * test   # Table 1's rows
     fig.legend([handles[k] for k in order], order, loc="outside upper center", ncol=len(order), frameon=False,
                handlelength=1.6 if test else 2, columnspacing=0.9 if test else 1.8, handletextpad=0.5)   # six entries on run 12
-    save(fig, out or ("docs/fig_test" if test else "docs/fig_key"))
+    save(fig, out or ("docs/fig_test" if test else "docs/fig_key"), png=out is None)
 
 def sim_curves(orders=range(1, 25), s=10, cache="results/ssid_sim_curves.csv"):
     """Canonical correlations and validation R^2 (h = 1) per fitted order, for true orders 4, 8 and 16."""
