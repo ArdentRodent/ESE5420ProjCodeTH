@@ -17,7 +17,7 @@ sys.path.insert(0, os.getcwd())                     # ssid uses relative imports
 from src import forecast as fc
 
 # One color per method in every figure: the simulation figure shows the state-space model, so it is green.
-BLUE, ORANGE, GREEN, GRAY = "#2a78d6", "#eb6834", "#2e9e5b", "#52514e"
+BLUE, ORANGE, GREEN, GRAY, PURPLE = "#2a78d6", "#eb6834", "#2e9e5b", "#52514e", "#7a5195"
 MODE = sys.argv[1] if len(sys.argv) > 1 else "val"
 assert MODE in ("val", "test", "sim", "ext", "test_no21"), MODE
 
@@ -71,6 +71,13 @@ def key_figure(test, drop=(), settings="main", out=None):
             lo, hi = np.array([band(c) for c in curves]).T
             ax.fill_between(x, lo, hi, color=color, alpha=0.18, linewidth=0)
             handles["State space" if key == "SSM" else key], = ax.plot(x, curves.mean(1), color=color, **CURVE)
+        if test:                                    # direct readout: frozen on run 8 at one r per horizon, so one point with its interval
+            st = frozen["settings"]["SSM direct (exploratory)"][f"h={h}"]
+            d = subject_r2(res[res.method == "SSM direct"], h, **st)
+            lo, hi = band(d)
+            handles["Direct readout"] = ax.errorbar(r_grid.index(st["r"]), d.mean(), yerr=[[d.mean() - lo], [hi - d.mean()]],
+                                                    fmt="D", color=PURPLE, ms=3.2, mec="white", mew=0.5, elinewidth=0.9,
+                                                    capsize=1.5, capthick=0.7, zorder=3, clip_on=False)
         q = subject_r2(persist, h).mean()
         if q >= ax.get_ylim()[0] - 0.05:            # persistence is drawn only where it fits the panel's scale
             handles["Persistence"] = ax.axhline(q, color=GRAY, lw=0.9, ls=(0, (4, 2)), zorder=1.5)
@@ -80,9 +87,9 @@ def key_figure(test, drop=(), settings="main", out=None):
         ax.grid(True)
     axes[0].set_ylabel("Test $R^2$" if test else "Validation $R^2$", labelpad=2)
     fig.supxlabel("Number of components or states $r$", fontsize=7.5)
-    order = ["Persistence", "AR, $p = 512$"] + ["AR, $p = 16$"] * test + ["PCA+VAR", "State space"]   # Table 1's rows
+    order = ["Persistence", "AR, $p = 512$"] + ["AR, $p = 16$"] * test + ["PCA+VAR", "State space"] + ["Direct readout"] * test   # Table 1's rows
     fig.legend([handles[k] for k in order], order, loc="outside upper center", ncol=len(order), frameon=False,
-               handlelength=2, columnspacing=1.8)
+               handlelength=1.6 if test else 2, columnspacing=0.9 if test else 1.8, handletextpad=0.5)   # six entries on run 12
     save(fig, out or ("docs/fig_test" if test else "docs/fig_key"))
 
 def sim_curves(orders=range(1, 25), s=10, cache="results/ssid_sim_curves.csv"):
@@ -137,7 +144,7 @@ def ext_figure():
             a = per_subject(val[(val.method == "AR") & (val.h == h) & (val.p == p)])
             ax.axhspan(*band(a), color=ORANGE, alpha=0.12, linewidth=0)
             handles[label] = ax.axhline(a.mean(), color=ORANGE, lw=1.0, ls=ls)
-        for m, color, label in [("SSM", GREEN, "State space"), ("SSM direct", "#7a5195", "Direct readout")]:
+        for m, color, label in [("SSM", GREEN, "State space"), ("SSM direct", PURPLE, "Direct readout")]:
             d = res[(res.method == m) & (res.h == h)]
             best = d.groupby(["r", "s", "lam"]).r2.mean().groupby("r").idxmax()
             curves = np.array([per_subject(d[(d.r == r) & (d.s == s_) & np.isclose(d.lam, l)]) for r, s_, l in best])
