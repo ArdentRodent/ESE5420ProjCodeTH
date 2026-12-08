@@ -1,188 +1,248 @@
-"""Per-subject scores of every method (run-8 validation grids, and the frozen settings on the test run) and the tables built from them. One call per subject, so subjects can run in parallel."""
+"""Scores for one subject at a time, and the statistics behind the paper's tables."""
+import json
+import os
+
 import numpy as np
 import pandas as pd
 
 from . import eeg_utils as eu, forecast as fc, ssid
 
-
-def channel_rows(ch_names):
-    """Row of the 10-10 montage for each channel name: 'Fc5.' -> 'FC', 'F7..' -> 'F', 'Fpz.' -> 'FP'."""
-    return [n.strip(".").upper().rstrip("0123456789Z") for n in ch_names]
+# Hyperparameters of each method
+PARAMS = {"AR": ["p"], "PCA+VAR": ["r", "p"], "SSM": ["r", "s", "lam"], "SSM direct": ["r", "s", "lam"]}
 
 
-def validate_subject(s, grids, channels=None, direct=False, data_dir="data_eeg"):
-    """Fit on run 4, score on run 8: persistence, per-channel AR, PCA+VAR and the state-space model on every grid point.
-    grids: dict with p_ar, r_var, p_var, r_ssm, s, lam. channels: optional channel indices; the others are dropped from
-    both inputs and targets (z-scoring is per channel, so it is unaffected; PCA is refitted on the kept channels).
-    direct=True adds the exploratory direct readout from the state-space model's Kalman states (method "SSM direct").
-    Returns a list of row dicts; columns that a method does not use are absent (NaN in the DataFrame)."""
-    Z = eu.load_subject(s, data_dir=data_dir)
-    if channels is not None:
-        Z = {r: z[:, channels] for r, z in Z.items()}
-    rows = []
-    coefs = fc.fit_ar_grid(Z[4], grids["p_ar"])
-    for h in fc.HORIZONS:
-        rows.append(dict(subject=s, h=h, method="persist", r2=fc.evaluate(fc.persistence, Z[8], h)))
-        rows += [dict(subject=s, h=h, method="AR", p=p, r2=fc.evaluate(fc.ar_predictor(coefs[h, p]), Z[8], h))
-                 for p in grids["p_ar"]]
-    V, frac = fc.pca_basis(Z[4])
-    scores = fc.score_var_grid(Z[8], V, fc.fit_var_grid(Z[4], V, grids["r_var"], grids["p_var"]))
-    rows += [dict(subject=s, h=h, method="PCA+VAR", r=r, p=p, r2=v, pc1_frac=frac[0]) for (h, r, p), v in scores.items()]
-    for lam in grids["lam"]:
-        for depth in grids["s"]:
-            models, _ = ssid.fit_ssid(Z[4], depth, grids["r_ssm"], lam=lam)     # all orders from one SVD
-            for r, m in models.items():
-                model, clip_A, clip_F = ssid.stabilize(m)
-                rows += [dict(subject=s, h=h, method="SSM", r=r, s=depth, lam=lam, r2=v, clip_A=clip_A, clip_F=clip_F)
-                         for h, v in ssid.score_ssm(Z[8], model).items()]
-                if direct:
-                    D = ssid.fit_direct(Z[4], model)                            # readout fitted on run 4 only
-                    rows += [dict(subject=s, h=h, method="SSM direct", r=r, s=depth, lam=lam, r2=v)
-                             for h, v in ssid.score_direct(Z[8], model, D).items()]
-    return rows
+# ---------- fitting on run 4 and scoring ----------
 
-
-def pc1_loading(s, data_dir="data_eeg"):
-    """Run-4 first principal component of one subject: loadings (sign chosen so their mean is positive) and variance fraction."""
-    V, frac = fc.pca_basis(eu.load_subject(s, runs=(4,), data_dir=data_dir)[4])
-    return V[:, 0] * np.sign(V[:, 0].sum()), frac[0]      # an eigenvector's sign is arbitrary
-
-
-# ---------- test run: frozen settings only ----------
-
-KEYS = {"AR": ("p",), "PCA+VAR": ("r", "p"), "SSM": ("r", "s", "lam"), "SSM direct": ("r", "s", "lam")}
-
-
-def frozen_models(frozen):
-    """Every model the test-run analysis needs, as a sorted list of (method, h, setting) with setting a tuple of
-    (name, value) pairs: the chosen setting per method and horizon and the per-r settings of the two curves,
-    for both the 'main' and the 'without_S021' sets of results/frozen_settings.json. Nothing else is scored on the test run."""
-    need = set()
-    for part in ("main", "without_S021"):
-        for name, by_h in frozen[part]["settings"].items():
-            method = name.replace(" (exploratory)", "")
-            need |= {(method, int(h[2:]), tuple(sorted(st.items()))) for h, st in by_h.items()}
-        for method, by_h in frozen[part]["curves"].items():
-            need |= {(method, int(h[2:]), tuple(sorted({"r": int(r[2:]), **st}.items())))
-                     for h, by_r in by_h.items() for r, st in by_r.items()}
-    return sorted(need)
-
-
-def test_subject(s, models, grids, run=12, data_dir="data_eeg"):
-    """Fit on run 4, score on `run`, only the models listed by frozen_models(). The fits are the ones validate_subject makes
-    (same grids, so the same Gram matrices), which is why run=8 reproduces the validation rows. Returns a list of row dicts."""
-    Z = eu.load_subject(s, runs=(4, run), data_dir=data_dir)
-    Zt = Z[run]
-    want = {m: [(h, dict(st)) for mm, h, st in models if mm == m] for m in KEYS}
-    rows = [dict(subject=s, h=h, method="persist", r2=fc.evaluate(fc.persistence, Zt, h)) for h in fc.HORIZONS]
-    coefs = fc.fit_ar_grid(Z[4], grids["p_ar"])
-    rows += [dict(subject=s, h=h, method="AR", p=st["p"], r2=fc.evaluate(fc.ar_predictor(coefs[h, st["p"]]), Zt, h))
-             for h, st in want["AR"]]
-    V, frac = fc.pca_basis(Z[4])
-    coefs = fc.fit_var_grid(Z[4], V, grids["r_var"], grids["p_var"])
-    scores = fc.score_var_grid(Zt, V, {(h, st["r"], st["p"]): coefs[h, st["r"], st["p"]] for h, st in want["PCA+VAR"]})
-    rows += [dict(subject=s, h=h, method="PCA+VAR", r=r, p=p, r2=v, pc1_frac=frac[0]) for (h, r, p), v in scores.items()]
-    for lam, depth in sorted({(st["lam"], st["s"]) for m in ("SSM", "SSM direct") for _, st in want[m]}):
-        hs = {m: {} for m in ("SSM", "SSM direct")}                              # {method: {r: horizons wanted}}
-        for m in hs:
-            for h, st in want[m]:
-                if (st["lam"], st["s"]) == (lam, depth):
-                    hs[m].setdefault(st["r"], []).append(h)
-        models_r, _ = ssid.fit_ssid(Z[4], depth, sorted(set(hs["SSM"]) | set(hs["SSM direct"])), lam=lam)
-        for r, m in models_r.items():
-            model, clip_A, clip_F = ssid.stabilize(m)
-            if r in hs["SSM"]:
-                rows += [dict(subject=s, h=h, method="SSM", r=r, s=depth, lam=lam, r2=v, clip_A=clip_A, clip_F=clip_F)
-                         for h, v in ssid.score_ssm(Zt, model, hs["SSM"][r]).items()]
-            if r in hs["SSM direct"]:
-                D = ssid.fit_direct(Z[4], model, hs["SSM direct"][r])            # readout fitted on run 4 only
-                rows += [dict(subject=s, h=h, method="SSM direct", r=r, s=depth, lam=lam, r2=v)
-                         for h, v in ssid.score_direct(Zt, model, D).items()]
-    return rows
-
-
-def n_params(method, r=None, p=None, m=64, **_):
-    """Fitted parameters behind one horizon's forecast of m channels (intercepts included, z-scoring constants not)."""
-    if method == "AR":
-        return m * (p + 1)                       # p lags and an intercept per channel
-    if method == "PCA+VAR":
-        return m * r + r * (r * p + 1)           # basis, then r equations with r*p lags and an intercept
-    if method == "SSM":
-        return r * r + 2 * m * r                 # A, C and K
-    if method == "SSM direct":
-        return r * r + 3 * m * r                 # A, C, K and the readout D_h
-    return 0                                     # persistence
-
-
-def subject_r2(df, subj, method, h, **setting):
-    """Per-subject R^2 of one model in `subj` order, so bootstrap position i is the same subject for every model."""
-    q = df[(df.method == method) & (df.h == h)]
-    for col, val in setting.items():
-        q = q[np.isclose(q[col], val)]
-    return q.set_index("subject").r2.loc[list(subj)].values
-
-
-def frozen_tables(df, fs, subj):
-    """Tables of the test-run analysis at frozen settings (no tuning on df). df: rows from test_subject;
-    fs: frozen['main'] or frozen['without_S021']; subj: the subjects to include, which also fixes the bootstrap draws.
-    Returns DataFrames: scores (mean R^2, 95% interval, setting, parameter count), diffs (paired differences, interval,
-    wins), ties (each r of a curve against the best r) and matched (state space minus PCA+VAR at equal r)."""
-    idx = fc.boot_idx(len(subj))
-    ci = lambda v: np.percentile(v[idx].mean(1), [2.5, 97.5])
-    def paired(a, b):
-        d = a - b
-        lo, hi = ci(d)
-        return dict(diff=d.mean(), lo=lo, hi=hi, wins=int((d > 0).sum()), n=len(d), differ=bool(lo > 0 or hi < 0))
-    names = {"AR": "AR", "PCA+VAR": "PCA+VAR", "SSM": "SSM", "SSM direct": "SSM direct (exploratory)"}
-    scores, diffs, ties, matched = [], [], [], []
-    for h in fc.HORIZONS:
-        m = {"persist": subject_r2(df, subj, "persist", h)}
-        scores.append(dict(h=h, method="persist", r2=m["persist"].mean(), **dict(zip(("lo", "hi"), ci(m["persist"]))), n_params=0))
-        for k, name in names.items():
-            st = fs["settings"][name][f"h={h}"]
-            m[k] = subject_r2(df, subj, k, h, **st)
-            scores.append(dict(h=h, method=k, r2=m[k].mean(), **dict(zip(("lo", "hi"), ci(m[k]))),
-                               n_params=n_params(k, **st), **st))
-        for a, b in [("AR", "persist"), ("PCA+VAR", "persist"), ("SSM", "persist"), ("PCA+VAR", "AR"), ("SSM", "AR"),
-                     ("SSM", "PCA+VAR"), ("SSM direct", "SSM"), ("SSM direct", "AR"), ("SSM direct", "PCA+VAR")]:
-            diffs.append(dict(h=h, first=a, second=b, **paired(m[a], m[b])))
-        curves = {k: {int(r[2:]): subject_r2(df, subj, k, h, r=int(r[2:]), **st) for r, st in by_h[f"h={h}"].items()}
-                  for k, by_h in fs["curves"].items()}
-        for k, c in curves.items():
-            best = max(c, key=lambda r: c[r].mean())
-            for r, v in c.items():
-                p = paired(v, c[best])
-                ties.append(dict(h=h, method=k, r=r, r2=v.mean(), best_r=best, diff=p["diff"], lo=p["lo"], hi=p["hi"],
-                                 tied=not p["differ"]))
-        matched += [dict(h=h, r=r, **paired(curves["SSM"][r], curves["PCA+VAR"][r])) for r in curves["SSM"]]
-    return tuple(pd.DataFrame(x) for x in (scores, diffs, ties, matched))
-
-
-# ---------- added 2026-11-29 after the draft feedback ----------
-
-def validate_orders(s, orders, depths, lams, data_dir="data_eeg"):
-    """Run-8 scores of the state-space model and its direct readout at orders beyond the frozen grid (descriptive: these
-    orders are fitted on run 4 and scored on run 8 only, never on run 12). Same fits as validate_subject, because CVA
-    orders are nested: the order-n states are the first n canonical directions of one SVD."""
-    Z = eu.load_subject(s, data_dir=data_dir)
+def ssm_rows(s, Z_fit, Z_score, orders, depths, lams, direct=True):
+    """R^2 of the state-space model, and of its direct readout, at every grid point."""
     rows = []
     for lam in lams:
         for depth in depths:
-            models, _ = ssid.fit_ssid(Z[4], depth, [r for r in orders if r <= Z[4].shape[1] * depth], lam=lam)
+            models, _ = ssid.fit_ssid(Z_fit, depth, orders, lam=lam)    # one SVD serves every order
             for r, m in models.items():
                 model, clip_A, clip_F = ssid.stabilize(m)
-                rows += [dict(subject=s, h=h, method="SSM", r=r, s=depth, lam=lam, r2=v, clip_A=clip_A, clip_F=clip_F)
-                         for h, v in ssid.score_ssm(Z[8], model).items()]
-                D = ssid.fit_direct(Z[4], model)
-                rows += [dict(subject=s, h=h, method="SSM direct", r=r, s=depth, lam=lam, r2=v)
-                         for h, v in ssid.score_direct(Z[8], model, D).items()]
+                setting = dict(subject=s, r=r, s=depth, lam=lam)
+                rows += [dict(setting, method="SSM", h=h, r2=v, clip_A=clip_A, clip_F=clip_F)
+                         for h, v in ssid.score_ssm(Z_score, model).items()]
+                if direct:
+                    D = ssid.fit_direct(Z_fit, model)
+                    rows += [dict(setting, method="SSM direct", h=h, r2=v)
+                             for h, v in ssid.score_direct(Z_score, model, D).items()]
     return rows
 
 
-def ar_subject(s, p, grids, run=12, data_dir="data_eeg"):
-    """Per-channel AR at one window p (matched-memory comparison), fitted on run 4 and scored on `run` at every horizon.
-    Fitted through fit_ar_grid on the full p grid, as everywhere else, so run=8 reproduces the validation rows."""
-    Z = eu.load_subject(s, runs=(4, run), data_dir=data_dir)
+def validate_subject(s, grids, channels=None, direct=False):
+    """Run-8 R^2 of every method on the full grids. channels: indices to keep (all by default)."""
+    Z = eu.load_subject(s)
+    if channels is not None:
+        Z = {run: z[:, channels] for run, z in Z.items()}
+
+    rows = [dict(subject=s, h=h, method="persist", r2=fc.evaluate(fc.persistence, Z[8], h)) for h in fc.HORIZONS]
+    for (h, p), coef in fc.fit_ar_grid(Z[4], grids["p_ar"]).items():
+        rows.append(dict(subject=s, h=h, method="AR", p=p, r2=fc.evaluate(fc.ar_predictor(coef), Z[8], h)))
+
+    V, frac = fc.pca_basis(Z[4])
+    scores = fc.score_var_grid(Z[8], V, fc.fit_var_grid(Z[4], V, grids["r_var"], grids["p_var"]))
+    rows += [dict(subject=s, h=h, method="PCA+VAR", r=r, p=p, r2=v, pc1_frac=frac[0]) for (h, r, p), v in scores.items()]
+
+    return rows + ssm_rows(s, Z[4], Z[8], grids["r_ssm"], grids["s"], grids["lam"], direct)
+
+
+def validate_orders(s, orders, depths, lams):
+    """Run-8 R^2 of the state-space model at orders beyond the original grid."""
+    Z = eu.load_subject(s)
+    return ssm_rows(s, Z[4], Z[8], orders, depths, lams)
+
+
+def test_subject(s, models, grids, run=12):
+    """R^2 on the test run for the models in `models` (see tuned_models) and nothing else."""
+    Z = eu.load_subject(s, runs=(4, run))
+    want = {m: [(h, dict(setting)) for method, h, setting in models if method == m] for m in PARAMS}
+
+    rows = [dict(subject=s, h=h, method="persist", r2=fc.evaluate(fc.persistence, Z[run], h)) for h in fc.HORIZONS]
+    coefs = fc.fit_ar_grid(Z[4], grids["p_ar"])
+    rows += [dict(subject=s, h=h, method="AR", p=st["p"], r2=fc.evaluate(fc.ar_predictor(coefs[h, st["p"]]), Z[run], h))
+             for h, st in want["AR"]]
+
+    V, frac = fc.pca_basis(Z[4])
+    coefs = fc.fit_var_grid(Z[4], V, grids["r_var"], grids["p_var"])
+    coefs = {(h, st["r"], st["p"]): coefs[h, st["r"], st["p"]] for h, st in want["PCA+VAR"]}
+    rows += [dict(subject=s, h=h, method="PCA+VAR", r=r, p=p, r2=v, pc1_frac=frac[0])
+             for (h, r, p), v in fc.score_var_grid(Z[run], V, coefs).items()]
+
+    # Fit each (lam, depth) once, then score only the orders and horizons that were tuned to it
+    for lam, depth in sorted({(st["lam"], st["s"]) for m in ("SSM", "SSM direct") for _, st in want[m]}):
+        horizons = {m: {} for m in ("SSM", "SSM direct")}               # {method: {order: horizons}}
+        for m in horizons:
+            for h, st in want[m]:
+                if (st["lam"], st["s"]) == (lam, depth):
+                    horizons[m].setdefault(st["r"], []).append(h)
+        orders = sorted(set(horizons["SSM"]) | set(horizons["SSM direct"]))
+        for r, m in ssid.fit_ssid(Z[4], depth, orders, lam=lam)[0].items():
+            model, clip_A, clip_F = ssid.stabilize(m)
+            setting = dict(subject=s, r=r, s=depth, lam=lam)
+            if r in horizons["SSM"]:
+                rows += [dict(setting, method="SSM", h=h, r2=v, clip_A=clip_A, clip_F=clip_F)
+                         for h, v in ssid.score_ssm(Z[run], model, horizons["SSM"][r]).items()]
+            if r in horizons["SSM direct"]:
+                D = ssid.fit_direct(Z[4], model, horizons["SSM direct"][r])
+                rows += [dict(setting, method="SSM direct", h=h, r2=v)
+                         for h, v in ssid.score_direct(Z[run], model, D).items()]
+    return rows
+
+
+def ar_subject(s, p, grids, run=12):
+    """R^2 on the test run of the per-channel AR at one window p."""
+    Z = eu.load_subject(s, runs=(4, run))
     coefs = fc.fit_ar_grid(Z[4], grids["p_ar"])
     return [dict(subject=s, h=h, method="AR", p=p, r2=fc.evaluate(fc.ar_predictor(coefs[h, p]), Z[run], h))
             for h in fc.HORIZONS]
+
+
+# ---------- diagnostics ----------
+
+def largest_cc_drop(s, depth=10, lams=(1e-4, 1e-1)):
+    """Largest drop between consecutive canonical correlations on run 4."""
+    Z = eu.load_subject(s, runs=(4,))[4]
+    return max(-np.diff(ssid.fit_ssid(Z, depth, [2], lam=lam)[1]).min() for lam in lams)
+
+
+def unstable_fits(s, orders, depths, lam):
+    """For each fit on run 4, whether the Kalman predictor A - KC is unstable."""
+    Z = eu.load_subject(s, runs=(4,))[4]
+    return [np.abs(np.linalg.eigvals(A - K @ C)).max() >= 1
+            for depth in depths for A, C, K in ssid.fit_ssid(Z, depth, orders, lam=lam)[0].values()]
+
+
+def run_change(s, run):
+    """How a run differs from run 4: each channel's sd in run-4 units, and each principal component's variance ratio."""
+    Z = eu.load_subject(s, runs=(4, run))
+    V, _ = fc.pca_basis(Z[4])
+    z4, z = Z[4][fc.WARMUP:], Z[run][fc.WARMUP:]
+    return z.std(0), (z @ V).var(0) / (z4 @ V).var(0)
+
+
+def channel_rows(ch_names):
+    """Row of the 10-10 montage for each channel: 'Fc5.' -> 'FC', 'Fpz.' -> 'FP'."""
+    return [n.strip(".").upper().rstrip("0123456789Z") for n in ch_names]
+
+
+# ---------- tuning ----------
+
+def best_setting(df, by, cols):
+    """For each group in `by`, the values of `cols` with the highest mean R^2 over subjects."""
+    best = df.groupby([*by, *cols]).r2.mean().groupby(level=list(range(len(by)))).idxmax()
+    return {k[:len(by)]: {c: float(x) if c == "lam" else int(x) for c, x in zip(cols, k[len(by):])} for k in best}
+
+
+def tune(df):
+    """One setting per method and horizon ("settings"), and the best other settings at each order r ("curves")."""
+    out = dict(settings={}, curves={})
+    for method, cols in PARAMS.items():
+        d = df[df.method == method]
+        if d.empty:
+            continue
+        best = best_setting(d, ["h"], cols)
+        out["settings"][method] = {f"h={h}": best[h,] for h in fc.HORIZONS}
+        if method in ("PCA+VAR", "SSM"):
+            best = best_setting(d, ["h", "r"], cols[1:])
+            out["curves"][method] = {f"h={h}": {f"r={int(r)}": st for (hh, r), st in best.items() if hh == h}
+                                     for h in fc.HORIZONS}
+    return out
+
+
+def freeze(tuned, path="results/frozen_settings.json"):
+    """Save the tuned settings before the test run is scored. If they were saved already, check that they still match."""
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            json.dump(tuned, f, indent=1)
+    saved = load_frozen(path)
+    assert all(saved[k] == tuned[k] for k in tuned), "tuning no longer gives the frozen settings"
+    return saved
+
+
+def load_frozen(path="results/frozen_settings.json"):
+    with open(path) as f:
+        return json.loads(f.read().replace("SSM direct (exploratory)", "SSM direct"))
+
+
+def tuned_models(frozen):
+    """Every (method, h, setting) in the frozen settings. Only these are scored on the test run."""
+    models = set()
+    for part in ("main", "without_S021"):
+        for method, by_h in frozen[part]["settings"].items():
+            models |= {(method, int(h[2:]), tuple(sorted(st.items()))) for h, st in by_h.items()}
+        for method, by_h in frozen[part]["curves"].items():
+            models |= {(method, int(h[2:]), tuple(sorted({"r": int(r[2:]), **st}.items())))
+                       for h, by_r in by_h.items() for r, st in by_r.items()}
+    return sorted(models)
+
+
+def n_params(method, r=None, p=None, m=64, **_):
+    """Number of fitted parameters behind one horizon's forecast of m channels."""
+    if method == "AR":
+        return m * (p + 1)                  # p lags and an intercept per channel
+    if method == "PCA+VAR":
+        return m * r + r * (r * p + 1)      # PCA basis, then r equations
+    if method == "SSM":
+        return r * r + 2 * m * r            # A, C, and K
+    return r * r + 3 * m * r                # A, C, K, and the direct readout
+
+
+# ---------- statistics over subjects ----------
+
+def subject_r2(df, subjects, method, h, **setting):
+    """One model's R^2 for each subject, always in the same order so that comparisons are paired."""
+    d = df[(df.method == method) & (df.h == h)]
+    for col, val in setting.items():
+        d = d[np.isclose(d[col], val)]
+    return d.set_index("subject").r2.loc[list(subjects)].values
+
+
+def tuned_r2(df, tuned, subjects, ar16=None):
+    """{method: {h: R^2 per subject}} at the tuned settings. ar16: results that include the AR at p = 16."""
+    out = {"persist": {h: subject_r2(df, subjects, "persist", h) for h in fc.HORIZONS}}
+    for method, by_h in tuned["settings"].items():
+        out[method] = {h: subject_r2(df, subjects, method, h, **by_h[f"h={h}"]) for h in fc.HORIZONS}
+    if ar16 is not None:
+        out["AR16"] = {h: subject_r2(ar16, subjects, "AR", h, p=16) for h in fc.HORIZONS}
+    return out
+
+
+def best_curve(df, subjects, method, h):
+    """{r: R^2 per subject}, each order at its best setting in df itself (used on run 8)."""
+    d = df[(df.method == method) & (df.h == h)]
+    return {int(r): subject_r2(d, subjects, method, h, r=r, **st)
+            for (r,), st in best_setting(d, ["r"], PARAMS[method][1:]).items()}
+
+
+def tuned_curve(df, tuned, subjects, method, h):
+    """{r: R^2 per subject}, each order at its tuned setting."""
+    return {int(r[2:]): subject_r2(df, subjects, method, h, r=int(r[2:]), **st)
+            for r, st in tuned["curves"][method][f"h={h}"].items()}
+
+
+def interval(v):
+    """95% bootstrap interval of the mean over subjects."""
+    return np.percentile(v[fc.boot_idx(len(v))].mean(1), [2.5, 97.5])
+
+
+def mean_ci(v):
+    lo, hi = interval(v)
+    return f"{v.mean():.3f} [{lo:.3f}, {hi:.3f}]"
+
+
+def diff_ci(a, b):
+    """Paired difference a - b, its interval, and how many subjects favor a."""
+    return f"{mean_ci(a - b)}, {(a > b).sum()}"
+
+
+def tie_rule(curve):
+    """Best order, and the smallest order tied with it (interval of the paired difference contains 0)."""
+    best = max(curve, key=lambda r: curve[r].mean())
+    tied = []
+    for r, v in curve.items():
+        lo, hi = interval(v - curve[best])
+        if lo <= 0 <= hi:
+            tied.append(r)
+    return best, min(tied)
