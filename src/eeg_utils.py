@@ -15,7 +15,7 @@ MIN_BYTES = 1_000_000  # a complete run is about 2.5 MB
 
 def download(data_dir="data_eeg", subjects=range(1, 110), runs=RUNS):
     """Download the EDF files that are not on disk yet."""
-    n_new = n_skip = 0
+    n_new = 0
     for s in subjects:
         sid = f"S{s:03d}"
         os.makedirs(f"{data_dir}/{sid}", exist_ok=True)
@@ -23,7 +23,6 @@ def download(data_dir="data_eeg", subjects=range(1, 110), runs=RUNS):
             fn = f"{sid}R{r:02d}.edf"
             path = f"{data_dir}/{sid}/{fn}"
             if os.path.exists(path) and os.path.getsize(path) > MIN_BYTES:
-                n_skip += 1
                 continue
             tmp = path + ".part"
             subprocess.run(
@@ -33,7 +32,8 @@ def download(data_dir="data_eeg", subjects=range(1, 110), runs=RUNS):
             )
             os.replace(tmp, path)
             n_new += 1
-    print(f"downloaded {n_new}, skipped {n_skip} already present")
+    if n_new:
+        print(f"downloaded {n_new} files")
 
 
 def qc(data_dir="data_eeg", subjects=range(1, 110), runs=RUNS,

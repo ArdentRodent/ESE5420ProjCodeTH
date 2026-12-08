@@ -237,6 +237,11 @@ def diff_ci(a, b):
     return f"{mean_ci(a - b)}, {(a > b).sum()}"
 
 
+def outperforms(a, b):
+    """Whether the interval of a - b lies above 0."""
+    return interval(a - b)[0] > 0
+
+
 def tie_rule(curve):
     """Best order, and the smallest order tied with it (interval of the paired difference contains 0)."""
     best = max(curve, key=lambda r: curve[r].mean())
