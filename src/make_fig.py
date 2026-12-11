@@ -2,6 +2,7 @@
     test  Figure 1, docs/fig_test.pdf
     ext   Figure 2, docs/fig_ext.pdf
     sim   Figure 3, docs/fig_sim.pdf
+Each figure is also saved as a .png next to the .pdf.
 """
 import os
 import sys

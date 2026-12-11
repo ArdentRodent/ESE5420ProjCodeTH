@@ -161,6 +161,7 @@ def freeze(tuned, path="results/frozen_settings.json"):
 
 
 def load_frozen(path="results/frozen_settings.json"):
+    # The settings file frozen before the test run names the direct readout "SSM direct (exploratory)"
     with open(path) as f:
         return json.loads(f.read().replace("SSM direct (exploratory)", "SSM direct"))
 
@@ -242,11 +243,11 @@ def outperforms(a, b):
 
 
 def tie_rule(curve):
-    """Best order, and the smallest order tied with it (interval of the paired difference contains 0)."""
+    """Best order, and the smallest order not significantly worse than it (interval of the paired difference contains 0)."""
     best = max(curve, key=lambda r: curve[r].mean())
-    tied = []
+    not_worse = []
     for r, v in curve.items():
         lo, hi = interval(v - curve[best])
         if lo <= 0 <= hi:
-            tied.append(r)
-    return best, min(tied)
+            not_worse.append(r)
+    return best, min(not_worse)

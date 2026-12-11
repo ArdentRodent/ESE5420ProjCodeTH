@@ -1,14 +1,15 @@
 # Ignore everything at the top level...
 /*
 
-# ...except the code: the notebook, src/, the environment file and this file
+# ...except the code: the notebook, src/, the environment file, the README and this file
 !/.gitignore
 !/environment.yml
+!/README.md
 !/statsFinalProj.ipynb
 !/src/
 
 # Never tracked, wherever they sit: assistant instructions and settings, data, papers and course material,
-# and results/ (caches and figures, all rebuilt by the notebook in about 40 min)
+# and results/ (cached results, rebuilt by the notebook in about 40 min; figures go to docs/)
 CLAUDE.md
 CLAUDE.local.md
 AGENTS.md
